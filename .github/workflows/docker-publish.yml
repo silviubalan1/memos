@@ -1,0 +1,78 @@
+name: Build and Push Memos Image
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "26.*"
+  workflow_dispatch:
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Generate CalVer build version (YY.MM.run_number)
+        id: version
+        run: |
+          CALVER="$(date -u +'%y.%m').${{ github.run_number }}"
+          echo "calver=${CALVER}" >> "$GITHUB_OUTPUT"
+          echo "Generated CalVer: ${CALVER}"
+
+      - name: Extract Docker image tags and labels
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=${{ steps.version.outputs.calver }}
+            type=sha,prefix=sha-
+
+      - name: Build local image for smoke test
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: memos-ci-test:latest
+          build-args: |
+            APP_VERSION=${{ steps.version.outputs.calver }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test binary version metadata
+        run: |
+          docker run --rm memos-ci-test:latest --version
+
+      - name: Build and push to GHCR
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            APP_VERSION=${{ steps.version.outputs.calver }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
